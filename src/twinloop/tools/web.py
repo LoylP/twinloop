@@ -33,6 +33,8 @@ BACKENDS = ("auto", "duckduckgo,brave", "yahoo,mojeek,startpage")
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 DROPPED = "This source is blocked because it may contain leaked benchmark answers. Use another one."
 MAX_PDF_PAGES = 300
+# Relative to the font size. The library default joins words in tightly set papers.
+PDF_SPACING = {"x_tolerance_ratio": 0.15}
 
 
 def pdf_to_markdown(content: bytes, seconds: float) -> str:
@@ -43,8 +45,9 @@ def pdf_to_markdown(content: bytes, seconds: float) -> str:
             if number > MAX_PDF_PAGES or time.monotonic() > deadline:
                 parts.append(f"[stopped before PDF page {number} of {len(pdf.pages)}]")
                 break
-            parts.append(f"## PDF page {number}\n\n{page.extract_text() or ''}")
-            tables = [t for t in page.extract_tables() if len(t) > 1 and len(t[0]) > 1]
+            parts.append(f"## PDF page {number}\n\n{page.extract_text(**PDF_SPACING) or ''}")
+            tables = page.extract_tables({f"text_{k}": v for k, v in PDF_SPACING.items()})
+            tables = [t for t in tables if len(t) > 1 and len(t[0]) > 1]
             parts.extend(markdown_table(table) for table in tables)
             page.close()
     return "\n\n".join(parts)
@@ -163,7 +166,7 @@ def _wikipedia(ctx: ToolContext, title: str, query: str, as_of: str) -> str:
     result = present(data["text"], url, query, 1, more)
     if not query and len(data["text"]) > BODY_CAP:
         headings = re.findall(r"^#+ (.+)$", data["text"], re.MULTILINE)
-        result += "\nSections: " + "; ".join(headings)[:350]
+        result += "\nSections: " + "; ".join(headings)[:200]
     return result
 
 

@@ -26,6 +26,8 @@ dependencies = [
     "lxml",
     "youtube-transcript-api",
     "faster-whisper",
+    # faster-whisper 1.2.1 passes `metadata_errors`, which av 19 removed.
+    "av<19",
 ]
 
 [project.scripts]

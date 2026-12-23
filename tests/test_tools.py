@@ -149,7 +149,7 @@ def test_unsupported_content(make_ctx, public_dns):
 
 
 def test_pdf_text(make_ctx, public_dns):
-    stream = b"BT /F1 24 Tf 72 700 Td (Harvest report 1931) Tj ET"
+    stream = b"BT /F1 9 Tf 72 700 Td [(Harvest) -250 (report) -250 (1931)] TJ ET"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -450,3 +450,18 @@ def test_submit_is_never_repeated(settings):
     with pytest.raises(APIError):
         api(settings, handler).submit("u", "c", [])
     assert len(calls) == 1
+
+
+def test_installed_audio_decoder_works(tmp_path):
+    """Guards against an `av` release that faster-whisper cannot use."""
+    import wave
+
+    from faster_whisper.audio import decode_audio
+
+    path = tmp_path / "tone.wav"
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(8000)
+        stream.writeframes(b"\x00\x10" * 8000)
+    assert len(decode_audio(str(path))) == pytest.approx(16000, abs=200)
