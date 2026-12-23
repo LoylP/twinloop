@@ -244,6 +244,10 @@ def _guarded_getattr(obj: Any, name: str, *default: Any) -> Any:
     return nodunder_getattr(obj, name, *default)
 
 
+MAX_ERROR = 2_000
+MAX_ECHO = 2_000
+
+
 class GuardedExecutor(LocalPythonExecutor):
     """The local executor with the exact import list from the spec and no file access."""
 
@@ -262,7 +266,16 @@ class GuardedExecutor(LocalPythonExecutor):
     def __call__(self, code_action: str) -> Any:
         self.state.pop("_print_outputs", None)
         check_agent_code(code_action)
-        return super().__call__(code_action)
+        try:
+            result = super().__call__(code_action)
+        except InterpreterError as exc:
+            if len(str(exc)) <= MAX_ERROR:
+                raise
+            raise InterpreterError(str(exc)[:MAX_ERROR] + " [cut]") from exc
+        # The library would echo up to 20,000 characters of the last expression.
+        if not result.is_final_answer and len(shown := str(result.output)) > MAX_ECHO:
+            result.output = shown[:MAX_ECHO] + " [cut; print what you need]"
+        return result
 
 
 # --- Subprocess environment ---------------------------------------------------------------

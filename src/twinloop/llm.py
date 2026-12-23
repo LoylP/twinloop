@@ -41,7 +41,7 @@ class ModelError(Exception):
 class Completion:
     text: str
     usage: Usage
-    finish_reason: str = ""
+    cost_reported: bool = False
 
 
 def estimate_input_tokens(messages: list[dict[str, Any]]) -> int:
@@ -155,7 +155,8 @@ class LLMClient:
             return None, usage, "response without choices", 0.0
         choice = choices[0]
         text = (choice.get("message") or {}).get("content") or ""
-        return Completion(text, usage, choice.get("finish_reason") or ""), usage, "", 0.0
+        reported = isinstance((body.get("usage") or {}).get("cost"), int | float)
+        return Completion(text, usage, reported), usage, "", 0.0
 
     @staticmethod
     def _usage(body: dict[str, Any], reserve: float) -> Usage:
@@ -222,7 +223,8 @@ class SolverModel(Model):
         )
         return ChatMessage(
             role=MessageRole.ASSISTANT,
-            content=completion.text,
+            # An empty reply must become a parsing error the agent can react to.
+            content=completion.text or "(empty reply: the output limit was probably reached)",
             token_usage=TokenUsage(
                 input_tokens=completion.usage.input_tokens,
                 output_tokens=completion.usage.output_tokens,
