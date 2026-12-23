@@ -22,6 +22,8 @@ dependencies = [
     "numpy",
     "tabulate",
     "pillow",
+    "requests",
+    "lxml",
     "youtube-transcript-api",
     "faster-whisper",
 ]

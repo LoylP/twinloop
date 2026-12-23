@@ -68,3 +68,51 @@ class FakeModel:
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self))
+
+
+QUESTION = (
+    "In the invented town of Marlow Creek, how many blue lanterns were hung on the old "
+    "clock tower during the harvest parade of 1931 according to the town ledger?"
+)
+
+
+@pytest.fixture
+def public_dns(monkeypatch):
+    """Every host resolves to a public address unless listed in the returned dict."""
+    table: dict[str, str] = {}
+
+    def resolve(host, port, *args, **kwargs):
+        return [(2, 1, 6, "", (table.get(host, "93.184.216.34"), port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    return table
+
+
+@pytest.fixture
+def make_ctx(settings):
+    """Build a ToolContext with a fake web, a fake model and a recorded trace."""
+    from twinloop.budget import QuestionBudget, RunBudget
+    from twinloop.llm import LLMClient
+    from twinloop.store import Store
+    from twinloop.tools import ToolContext
+
+    def build(web=None, model=(), attachment=None, question=QUESTION, seconds=480):
+        def refuse(request):
+            raise AssertionError(f"unexpected request to {request.url}")
+
+        fake = FakeModel(*model)
+        ctx = ToolContext(
+            question=question,
+            settings=settings,
+            store=Store(settings.runs_dir, settings.secrets.redact),
+            budget=QuestionBudget(RunBudget(1.5), 0.08, seconds),
+            llm=LLMClient(settings, fake.client(), lambda _: None),
+            attachment=attachment,
+            http=httpx.Client(transport=httpx.MockTransport(web or refuse)),
+        )
+        ctx.events = []
+        ctx.trace = lambda event, **data: ctx.events.append({"event": event, **data})
+        ctx.fake = fake
+        return ctx
+
+    return build
