@@ -1,0 +1,55 @@
+[project]
+name = "twinloop"
+version = "0.1.0"
+description = "TwinLoop: a two-level agent harness with a solving loop inside a budget and checking loop."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "smolagents>=1.26.1,<1.27",
+    "httpx",
+    "python-dotenv",
+    "huggingface-hub",
+    "ddgs",
+    "beautifulsoup4",
+    "markdownify",
+    "pdfplumber",
+    "python-docx",
+    "openpyxl",
+    "xlrd",
+    "pandas",
+    "numpy",
+    "tabulate",
+    "pillow",
+    "youtube-transcript-api",
+    "faster-whisper",
+]
+
+[project.scripts]
+twinloop = "twinloop.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/twinloop"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "W"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
