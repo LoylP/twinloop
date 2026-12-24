@@ -182,3 +182,41 @@ def test_trace_is_json_lines(tmp_path):
     trace("b", n=2)
     lines = (tmp_path / "traces/t.jsonl").read_text().splitlines()
     assert [json.loads(line)["event"] for line in lines] == ["a", "b"]
+
+
+def test_keep_alive_bytes_cannot_hold_a_call_open(settings, monkeypatch):
+    import time
+
+    from twinloop import llm
+
+    class Drip(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(500):
+                time.sleep(0.01)
+                yield b" "
+
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, stream=Drip())
+
+    monkeypatch.setattr(llm, "FINAL_CALL_TIMEOUT", 0.05)
+    monkeypatch.setattr(llm, "FINAL_TOTAL", 0.5)
+    _, _, _, budget = make(settings)
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = LLMClient(settings, http, lambda _: None)
+    started = time.monotonic()
+    with pytest.raises(ModelError, match="ReadTimeout"):
+        ask(client, budget, final=True)
+    assert time.monotonic() - started < 1 and len(calls) < 5
+    assert budget.used.cost > 0
+
+
+def test_leading_keep_alive_bytes_are_ignored(settings):
+    padded = b"\n\n   " + json.dumps(reply("ok")).encode()
+    http = httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=padded))
+    )
+    _, _, _, budget = make(settings)
+    assert ask(LLMClient(settings, http), budget).text == "ok"

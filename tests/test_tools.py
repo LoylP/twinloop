@@ -508,3 +508,18 @@ def test_wikipedia_long_section_is_searchable_and_says_so(make_ctx):
 def test_wikipedia_other_queries_still_search_passages(make_ctx):
     result = wiki_tool(make_ctx, article())("Builder", query="remembered")
     assert "Remembered" in result and "Passages matching" in result
+
+
+def test_empty_image_reply_is_an_error_not_an_empty_image(tmp_path, make_ctx):
+    path = tmp_path / "a.png"
+    Image.new("RGB", (5, 5)).save(path)
+    ctx = make_ctx(attachment=path, model=[""])
+    assert "cut off" in tools(ctx)["analyze_image"]("What is it?")
+    assert ctx.fake.requests[0]["reasoning"] == {"effort": "low"}
+
+
+def test_attachment_name_is_not_shown(tmp_path, make_ctx):
+    path = tmp_path / "secret-task-id.csv"
+    path.write_text("k\n1\n")
+    result = tools(make_ctx(attachment=path))["read_attachment"]()
+    assert "secret-task-id" not in result and "attachment.csv" in result

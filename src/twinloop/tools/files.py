@@ -51,6 +51,11 @@ def _file(ctx: ToolContext) -> Path:
     return ctx.attachment
 
 
+def generic_name(name: str) -> str:
+    """Hide the real file name: in this dataset it is the task id, which is searchable."""
+    return f"attachment{Path(name).suffix.lower()}" if name else ""
+
+
 def read_table(path: Path, sheet: str = "") -> pd.DataFrame:
     suffix = path.suffix.lower()
     if suffix in SHEETS:
@@ -75,7 +80,7 @@ def _attachment_text(ctx: ToolContext, path: Path, all_rows: bool) -> str:
         names = "Sheets: " + ", ".join(map(str, sheets))
         return "\n\n".join([names, *(_describe(str(n), f, rows) for n, f in sheets.items())])
     if suffix in DELIMITED:
-        return _describe(path.name, read_table(path), rows)
+        return _describe(generic_name(path.name), read_table(path), rows)
     if suffix == ".pdf":
         return pdf_to_markdown(path.read_bytes(), ctx.timeout(60))
     if suffix == ".docx":
@@ -119,8 +124,11 @@ def _analyze(ctx: ToolContext, question: str) -> str:
         {"type": "image_url", "image_url": {"url": _image_url(path)}},
     ]
     answer = ctx.llm.complete(
-        [{"role": "user", "content": content}], ctx.budget, effort="high", max_tokens=8_000
+        [{"role": "user", "content": content}], ctx.budget, effort="low", max_tokens=8_000
     )
+    if not answer.text.strip():
+        # Reasoning can use up the whole output limit. "No text" would suggest an empty image.
+        raise RuntimeError("the reply was cut off before it began; ask about a smaller part")
     return present(answer.text, "image description", more="Ask a narrower question for the rest.")
 
 
@@ -222,7 +230,7 @@ def file_tools(ctx: ToolContext) -> dict[str, Tool]:
         path = _file(ctx)
         text = _attachment_text(ctx, path, all_rows=bool(query))
         more = "Use query= to find other passages, or load_table() for full tables."
-        return present(text, f"attachment {path.name}", query, 1, more)
+        return present(text, generic_name(path.name), query, 1, more)
 
     def execute() -> str:
         path = _file(ctx)

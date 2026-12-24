@@ -211,8 +211,9 @@ def test_spending_never_passes_the_run_limit(harness):
 
 
 def test_missing_attachment_is_tried_and_marked_for_retry(harness):
-    h = harness(final("1"), verdict("pass", "1"), questions=[question(0, "a.pdf")])
+    h = harness(final("1"), verdict("pass", "1"), questions=[question(0, "real-id.pdf")])
     h.runner().run()
+    assert "real-id" not in json.dumps(h.fake.requests)
     assert (h.answer().status, h.answer().answer) == ("failed", "1")
     assert "could not be downloaded" in json.dumps(h.fake.requests[0])
 

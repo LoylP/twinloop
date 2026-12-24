@@ -22,6 +22,7 @@ from .router import route
 from .solver import Attempt, solve
 from .store import AnswerRecord, Store
 from .tools import ToolContext
+from .tools.files import generic_name
 from .verifier import verify
 
 MAX_WORKERS = 3
@@ -183,7 +184,7 @@ class _Question:
             trace=self.trace,
             http=runner.web,
         )
-        task = solver_task(text, self.question["file_name"], missing=path is None)
+        task = solver_task(text, generic_name(self.question["file_name"]), missing=path is None)
 
         self.best = self._attempt(task, context)
         first = self.best

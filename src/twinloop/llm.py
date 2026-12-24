@@ -21,6 +21,7 @@ Effort = Literal["low", "high"]
 MAX_ATTEMPTS = 5
 CALL_TIMEOUT = 180.0
 FINAL_CALL_TIMEOUT = 90.0
+FINAL_TOTAL = 120.0  # all attempts at a forced final answer together
 IMAGE_TOKENS = 4_000
 FATAL = {
     401: "OpenRouter rejected the API key (401). Check OPENROUTER_API_KEY.",
@@ -95,6 +96,7 @@ class LLMClient:
             + max_tokens * self.settings.reserve_output_per_million
         ) / 1e6
 
+        started = time.monotonic()
         for attempt in range(1, MAX_ATTEMPTS + 1):
             budget.reserve(reserve, final=final)
             usage = Usage()
@@ -109,21 +111,32 @@ class LLMClient:
             delay = max(wait, min(30.0, 2.0 ** (attempt - 1)) * random.uniform(0.75, 1.5))  # noqa: S311
             if not final and delay >= budget.seconds_left:
                 raise LimitReached("time")
+            if final and time.monotonic() - started + delay >= FINAL_TOTAL:
+                break
             self._sleep(delay)
-        raise ModelError(f"model call failed after {MAX_ATTEMPTS} attempts: {problem}")
+        raise ModelError(f"model call failed after {attempt} attempts: {problem}")
 
     def _attempt(
         self, payload: dict[str, Any], budget: QuestionBudget, reserve: float, final: bool
     ) -> tuple[Completion | None, Usage, str, float]:
         """Return (completion or None, usage to charge, problem, seconds to wait)."""
         limit = FINAL_CALL_TIMEOUT if final else min(CALL_TIMEOUT, max(5.0, budget.seconds_left))
+        # The provider sends blank keep-alive bytes while the model thinks. They reset an ordinary
+        # read timeout, so the total time is checked here as well.
+        deadline = time.monotonic() + limit
+        content = bytearray()
         try:
-            response = self._http.post(
+            with self._http.stream(
+                "POST",
                 f"{self.settings.model_base_url}/chat/completions",
                 json=payload,
                 headers={"Authorization": f"Bearer {self.settings.secrets.openrouter_api_key}"},
                 timeout=httpx.Timeout(limit, connect=15.0),
-            )
+            ) as response:
+                for chunk in response.iter_bytes():
+                    content += chunk
+                    if time.monotonic() > deadline:
+                        raise httpx.ReadTimeout("total time limit")
         except (httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError) as exc:
             # The provider may still bill a request it received, so assume the worst.
             return None, Usage(calls=1, cost=reserve), type(exc).__name__, 0.0
@@ -131,7 +144,7 @@ class LLMClient:
             return None, Usage(), type(exc).__name__, 0.0
 
         try:
-            body = response.json()
+            body = json.loads(content)
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = {}
         if not isinstance(body, dict):
