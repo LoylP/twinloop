@@ -124,7 +124,7 @@ def _analyze(ctx: ToolContext, question: str) -> str:
         {"type": "image_url", "image_url": {"url": _image_url(path)}},
     ]
     answer = ctx.llm.complete(
-        [{"role": "user", "content": content}], ctx.budget, effort="low", max_tokens=8_000
+        [{"role": "user", "content": content}], ctx.budget, effort="low", max_tokens=16_000
     )
     if not answer.text.strip():
         # Reasoning can use up the whole output limit. "No text" would suggest an empty image.

@@ -57,7 +57,7 @@ def build_agent(route: Route, ctx: ToolContext) -> SolverAgent:
 
     agent = SolverAgent(
         tools=build_tools(ctx, route.tools),
-        model=SolverModel(ctx.llm, ctx.budget),
+        model=SolverModel(ctx.llm, ctx.budget, frozenset(route.tools) | {"final_answer"}),
         prompt_templates=templates,
         instructions=route.note,
         max_steps=ctx.settings.max_steps,

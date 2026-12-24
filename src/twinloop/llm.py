@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import random
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -45,6 +46,8 @@ class Completion:
     text: str
     usage: Usage
     cost_reported: bool = False
+    tool_calls: tuple[tuple[str, dict[str, Any]], ...] = ()
+    detail: str = ""  # why the reply ended and what else it contained, for the trace
 
 
 def estimate_input_tokens(messages: list[dict[str, Any]]) -> int:
@@ -102,7 +105,7 @@ class LLMClient:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             budget.reserve(reserve, final=final)
             usage = Usage()
-            called, problem = time.monotonic(), "raised"
+            called, problem, result = time.monotonic(), "raised", None
             try:
                 result, usage, problem, wait = self._attempt(payload, budget, reserve, final)
             finally:
@@ -114,6 +117,7 @@ class LLMClient:
                     problem=problem,
                     output_tokens=usage.output_tokens,
                     cost=usage.cost,
+                    detail=result.detail if result else "",
                 )
             if result is not None:
                 return result
@@ -169,7 +173,13 @@ class LLMClient:
         choice = choices[0]
         text = (choice.get("message") or {}).get("content") or ""
         reported = isinstance((body.get("usage") or {}).get("cost"), int | float)
-        return Completion(text, usage, reported), usage, "", 0.0
+        message = choice.get("message") or {}
+        calls = _native_calls(message.get("tool_calls"))
+        detail = (
+            f"finish={choice.get('finish_reason')} content={len(text)} "
+            f"reasoning={len(str(message.get('reasoning') or ''))} tool_calls={len(calls)}"
+        )
+        return Completion(text, usage, reported, calls, detail), usage, "", 0.0
 
     def _post(self, payload: dict[str, Any], limit: float) -> tuple[httpx.Response, bytes]:
         """POST with a hard limit on total time.
@@ -238,11 +248,84 @@ def _retry_after(response: httpx.Response) -> float:
         return 0.0
 
 
+# --- Native tool calls ------------------------------------------------------------------
+# The agent asks for Python code, but the model sometimes answers in its own tool-call syntax.
+# The provider either moves such a call out of the text, which then looks empty, or leaves the
+# raw markup in it. Both are turned into the code block the agent expects.
+
+_MARK = r"[｜|]+\s*DSML\s*[｜|]+\s*"
+_INVOKE = re.compile(
+    rf'<{_MARK}invoke\s+name="([^"]+)"\s*>(.*?)(?=</{_MARK}invoke|<{_MARK}invoke|</{_MARK}\w*calls|\Z)',
+    re.DOTALL,
+)
+_PARAMETER = re.compile(
+    rf'<{_MARK}parameter\s+name="([^"]+)"([^>]*)>(.*?)(?=</{_MARK}parameter|\Z)', re.DOTALL
+)
+
+
+def _native_calls(raw: Any) -> tuple[tuple[str, dict[str, Any]], ...]:
+    calls = []
+    for item in raw if isinstance(raw, list) else []:
+        function = item.get("function") if isinstance(item, dict) else None
+        if not isinstance(function, dict) or not function.get("name"):
+            continue
+        arguments = function.get("arguments") or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                arguments = {"code": arguments}
+        if isinstance(arguments, dict):
+            calls.append((str(function["name"]), arguments))
+    return tuple(calls)
+
+
+def _markup_calls(text: str) -> tuple[tuple[str, dict[str, Any]], ...]:
+    calls = []
+    for name, body in _INVOKE.findall(text):
+        arguments: dict[str, Any] = {}
+        for key, attributes, value in _PARAMETER.findall(body):
+            arguments[key] = value
+            if 'string="false"' in attributes:
+                try:
+                    arguments[key] = json.loads(value)
+                except json.JSONDecodeError:
+                    pass
+        if not arguments:
+            arguments = {"code": re.sub(r"\s*</code>\s*$", "", body)}
+        calls.append((name, arguments))
+    return tuple(calls)
+
+
+def as_code(completion: Completion, tools: frozenset[str]) -> str:
+    """Return the reply with any native tool calls rewritten as one code block."""
+    text = completion.text
+    calls = completion.tool_calls or _markup_calls(text)
+    if not calls:
+        return text
+    lines = []
+    for name, arguments in calls:
+        if name == "final_answer":
+            data = arguments.get("answer") if set(arguments) == {"answer"} else arguments
+            lines.append(f"final_answer({data!r})")
+        elif name in tools:
+            passed = ", ".join(f"{key}={value!r}" for key, value in arguments.items())
+            lines.append(f"print({name}({passed}))")
+        elif isinstance(code := arguments.get("code") or next(iter(arguments.values()), ""), str):
+            lines.append(code.strip())  # an invented "python" or "code" tool
+    thought = re.split(rf"<{_MARK}", text)[0].strip()
+    code = "\n".join(lines)
+    return f"{thought}\n\n<code>\n{code}\n</code>".strip()
+
+
 class SolverModel(Model):
     """Lets a smolagents agent talk through :class:`LLMClient` and one question's budget."""
 
-    def __init__(self, client: LLMClient, budget: QuestionBudget) -> None:
+    def __init__(
+        self, client: LLMClient, budget: QuestionBudget, tools: frozenset[str] = frozenset()
+    ) -> None:
         super().__init__(model_id=client.settings.model)
+        self.tools = tools
         self.client = client
         self.budget = budget
 
@@ -271,10 +354,13 @@ class SolverModel(Model):
             stop=prepared.get("stop"),
             final=final,
         )
+        text = completion.text
+        if not final:
+            # An empty reply must become a parsing error that the agent can react to.
+            text = as_code(completion, self.tools) or "(the reply had no content)"
         return ChatMessage(
             role=MessageRole.ASSISTANT,
-            # An empty reply must become a parsing error the agent can react to.
-            content=completion.text or "(empty reply: the output limit was probably reached)",
+            content=text,
             token_usage=TokenUsage(
                 input_tokens=completion.usage.input_tokens,
                 output_tokens=completion.usage.output_tokens,

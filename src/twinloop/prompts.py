@@ -7,7 +7,8 @@ You answer one factual question at a time by writing Python code that calls tool
 
 Work in steps. In each step write a short thought, then exactly one code block between \
 {{code_block_opening_tag}} and {{code_block_closing_tag}}. Whatever you print() is shown to you \
-as the observation before the next step. Variables and imports persist between steps.
+as the observation before the next step. The code block is the only way to act: do not use any \
+other function-call syntax. Variables and imports persist between steps.
 
 Example of one step:
 Thought: I need the founding year, so I will search for an official source.

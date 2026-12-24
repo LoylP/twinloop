@@ -331,3 +331,44 @@ def test_long_output_is_cut_in_the_history(make_ctx):
     ctx = make_ctx(model=[code("print('y' * 90000)\n'z' * 90000"), final()])
     run(ctx)
     assert len(json.dumps(ctx.fake.requests[1]["messages"][-1])) < 16_000
+
+
+# Native tool calls ----------------------------------------------------------------------
+
+
+def native(name, arguments, text=""):
+    body = reply(text)
+    function = {"name": name, "arguments": arguments}
+    body["choices"][0]["message"]["tool_calls"] = [{"type": "function", "function": function}]
+    return body
+
+
+def test_native_tool_calls_are_run_instead_of_lost(make_ctx):
+    answer = json.dumps({"answer": "42", "evidence": [], "confidence": "high"})
+    script = [
+        native("python", json.dumps({"code": "x = 6 * 7\nprint('got', x)"}), "Let me compute."),
+        native("final_answer", answer),
+    ]
+    ctx = make_ctx(model=script)
+    attempt = run(ctx)
+    assert (attempt.answer.text, attempt.answer.confidence, attempt.steps) == ("42", "high", 2)
+    assert "got 42" in json.dumps(ctx.fake.requests[1]["messages"])
+
+
+def test_native_markup_in_the_text_is_run(make_ctx):
+    marked = (
+        'Thought.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="youtube_transcript">\n'
+        '<｜DSML｜ parameter name="url" string="true">it\'s "bad"</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    )
+    raw_code = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="code">\nprint(7 * 6)\n'
+    ctx = make_ctx(model=[marked, raw_code, final()])
+    attempt = solve("q", route_for("video"), ctx)
+    assert attempt.answer.text == "42"
+    assert "not a YouTube video URL" in json.dumps(ctx.fake.requests[1]["messages"][-1])
+    assert "42" in json.dumps(ctx.fake.requests[2]["messages"][-1])
+
+
+def test_an_empty_forced_answer_stays_empty(make_ctx):
+    attempt = run(make_ctx(model=[""], seconds=0))
+    assert attempt.answer.text == "" and attempt.forced

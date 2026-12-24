@@ -55,7 +55,7 @@ class Settings:
     final_hold_usd: float = 0.02
 
     solver_max_tokens: int = 16_000
-    final_max_tokens: int = 4_000
+    final_max_tokens: int = 8_000
     verifier_max_tokens: int = 1_500
 
     @property
