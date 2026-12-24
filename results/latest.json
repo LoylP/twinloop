@@ -1,0 +1,16 @@
+{
+  "score_percent": 85.0,
+  "correct": 17,
+  "questions_total": 20,
+  "questions_attempted": 20,
+  "total_cost_usd": 0.1135,
+  "input_tokens": 887818,
+  "cached_input_tokens": 402284,
+  "output_tokens": 341699,
+  "average_steps": 8.4,
+  "average_seconds": 80.2,
+  "second_attempts": 0,
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "date": "2026-12-24",
+  "commit": "19898e4"
+}
