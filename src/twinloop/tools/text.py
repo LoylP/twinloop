@@ -89,6 +89,28 @@ def best_passages(text: str, query: str, limit: int = BODY_CAP) -> str:
     return "\n\n[...]\n\n".join(passages[index] for index in sorted(chosen))[:limit]
 
 
+def find_section(text: str, query: str) -> str:
+    """Return the whole section, subsections included, whose heading the query names.
+
+    The query must equal the heading, or contain every word of a heading of two or more words.
+    """
+    wanted = _tokens(query)
+    best: tuple[int, re.Match[str]] | None = None
+    headings = list(re.finditer(r"^(#+) (.+)$", text, re.MULTILINE))
+    for heading in headings:
+        words = _tokens(heading[2])
+        named = words == wanted or (len(words) > 1 and set(words) <= set(wanted))
+        if words and named and (best is None or len(words) > best[0]):
+            best = len(words), heading
+    if best is None:
+        return ""
+    start = best[1]
+    later = (
+        h.start() for h in headings if h.start() > start.start() and len(h[1]) <= len(start[1])
+    )
+    return text[start.start() : next(later, len(text))].strip()
+
+
 def present(text: str, source: str, query: str = "", page: int | None = 1, more: str = "") -> str:
     """Wrap one page, or the passages matching ``query``, and say how to get the rest."""
     text = text.strip()

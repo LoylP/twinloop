@@ -465,3 +465,46 @@ def test_installed_audio_decoder_works(tmp_path):
         stream.setframerate(8000)
         stream.writeframes(b"\x00\x10" * 8000)
     assert len(decode_audio(str(path))) == pytest.approx(16000, abs=200)
+
+
+def article(rows=60):
+    table = "".join(f"<tr><td>{1900 + n}</td><td>Bridge {n}</td></tr>" for n in range(rows))
+    filler = "<p>Bridges of the river and their stone piers.</p>" * 200
+    return (
+        f"<p>Lead.</p><h2>History</h2>{filler}<h2>Built works</h2><p>All works.</p>"
+        f"<h3>Stone bridges</h3><table><tr><th>Year</th><th>Name</th></tr>{table}</table>"
+        f"<h3>Towers</h3><p>One tower.</p><h2>Legacy</h2><p>Remembered.</p>"
+    )
+
+
+def wiki_tool(make_ctx, html_text):
+    body = {"parse": {"title": "Builder", "revid": 1, "text": html_text}}
+    return tools(make_ctx(lambda r: httpx.Response(200, json=body)))["wikipedia"]
+
+
+@pytest.mark.parametrize("query", ["Stone bridges", "stone bridges 1900 1950 list"])
+def test_wikipedia_returns_a_named_section_whole(make_ctx, query):
+    result = wiki_tool(make_ctx, article())("Builder", query=query)
+    assert all(f"| {1900 + n} | Bridge {n} |" in result for n in range(60))
+    assert "One tower" not in result and "stone piers" not in result
+    assert (
+        "Sections: History; Built works; Stone bridges; Towers; Legacy" in result
+        and len(result) <= OUTPUT_CAP
+    )
+
+
+def test_wikipedia_section_includes_subsections_but_not_the_next(make_ctx):
+    result = wiki_tool(make_ctx, article(5))("Builder", query="Built works")
+    assert "Bridge 4" in result and "One tower" in result and "Remembered" not in result
+
+
+def test_wikipedia_long_section_is_searchable_and_says_so(make_ctx):
+    read = wiki_tool(make_ctx, article(900))
+    whole = read("Builder", query="Stone bridges")
+    assert "Bridge 0 " in whole and "section is long" in whole and len(whole) <= OUTPUT_CAP
+    assert "| Bridge 777 |" in read("Builder", query="stone bridges 777")
+
+
+def test_wikipedia_other_queries_still_search_passages(make_ctx):
+    result = wiki_tool(make_ctx, article())("Builder", query="remembered")
+    assert "Remembered" in result and "Passages matching" in result

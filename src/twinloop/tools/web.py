@@ -26,7 +26,7 @@ from ..safety import (
     wrap_untrusted,
 )
 from .context import ToolContext
-from .text import BODY_CAP, html_to_markdown, markdown_table, present
+from .text import BODY_CAP, OUTPUT_CAP, find_section, html_to_markdown, markdown_table, present
 
 RESULTS = 8
 BACKENDS = ("auto", "duckduckgo,brave", "yahoo,mojeek,startpage")
@@ -162,11 +162,21 @@ def _wikipedia(ctx: ToolContext, title: str, query: str, as_of: str) -> str:
         url += f"?oldid={data['revision']}"
     if ctx.dropped(url, data["title"], data["text"]):
         return DROPPED
-    more = "Use query= to read other sections."
-    result = present(data["text"], url, query, 1, more)
-    if not query and len(data["text"]) > BODY_CAP:
-        headings = re.findall(r"^#+ (.+)$", data["text"], re.MULTILINE)
-        result += "\nSections: " + "; ".join(headings)[:200]
+    text, more = data["text"], "Use query= with a section name to read that section in full."
+    section = find_section(text, query)
+    if section:
+        # A section that is too long is searched, unless the query is only its name.
+        name = section.split("\n", 1)[0].lstrip("# ")
+        extra = query if len(section) > BODY_CAP and query.casefold() != name.casefold() else ""
+        if len(section) > BODY_CAP:
+            more = "The section is long: add specific words to query=, or name a subsection."
+        result = present(section, url, extra, 1, more)
+    else:
+        result = present(text, url, query, 1, more)
+    if len(text) > BODY_CAP:
+        headings = re.findall(r"^#+ (.+)$", section if len(section) > BODY_CAP else text, re.M)
+        room = min(800, OUTPUT_CAP - len(result) - 20)
+        result += "\nSections: " + "; ".join(headings)[: max(0, room)]
     return result
 
 
@@ -246,7 +256,8 @@ def web_tools(ctx: ToolContext) -> dict[str, Tool]:
 
         Args:
             title: Article title.
-            query: If given, return only the passages that best match these words.
+            query: A section name returns that whole section, tables intact. Other words return
+                the passages that best match them.
             as_of: Optional date YYYY-MM-DD; loads the version that was current on that date.
         """
         arguments = {"title": title, "query": query, "as_of": as_of}
