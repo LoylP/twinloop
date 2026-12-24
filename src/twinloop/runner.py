@@ -154,6 +154,7 @@ class _Question:
         self.budget = QuestionBudget(
             runner.budget, settings.question_usd, settings.question_seconds, settings.final_hold_usd
         )
+        self.budget.trace = self.trace
         self.best = Answer()
         self.flags: list[str] = []
         self.verdict = ""

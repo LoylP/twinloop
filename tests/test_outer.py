@@ -82,6 +82,8 @@ def test_question_to_saved_answer(harness):
     assert h.store.load_spend().cost == pytest.approx(0.003)
     trace = (h.settings.runs_dir / "traces/task-0.jsonl").read_text()
     events = [json.loads(line)["event"] for line in trace.splitlines()]
+    assert events.count("model_call") == 3
+    events = [event for event in events if event != "model_call"]
     assert events == ["start", "step", "step", "attempt", "verdict"]
 
 

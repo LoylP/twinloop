@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import queue
 import random
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -100,14 +102,26 @@ class LLMClient:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             budget.reserve(reserve, final=final)
             usage = Usage()
+            called, problem = time.monotonic(), "raised"
             try:
                 result, usage, problem, wait = self._attempt(payload, budget, reserve, final)
             finally:
                 budget.settle(reserve, usage)
+                budget.trace(
+                    "model_call",
+                    effort=payload["reasoning"]["effort"],
+                    seconds=round(time.monotonic() - called, 1),
+                    problem=problem,
+                    output_tokens=usage.output_tokens,
+                    cost=usage.cost,
+                )
             if result is not None:
                 return result
             if attempt == MAX_ATTEMPTS:
                 break
+            if problem == "ReadTimeout":
+                # The same long deliberation would only time out again.
+                payload["reasoning"] = {"effort": "low"}
             delay = max(wait, min(30.0, 2.0 ** (attempt - 1)) * random.uniform(0.75, 1.5))  # noqa: S311
             if not final and delay >= budget.seconds_left:
                 raise LimitReached("time")
@@ -121,27 +135,13 @@ class LLMClient:
     ) -> tuple[Completion | None, Usage, str, float]:
         """Return (completion or None, usage to charge, problem, seconds to wait)."""
         limit = FINAL_CALL_TIMEOUT if final else min(CALL_TIMEOUT, max(5.0, budget.seconds_left))
-        # The provider sends blank keep-alive bytes while the model thinks. They reset an ordinary
-        # read timeout, so the total time is checked here as well.
-        deadline = time.monotonic() + limit
-        content = bytearray()
         try:
-            with self._http.stream(
-                "POST",
-                f"{self.settings.model_base_url}/chat/completions",
-                json=payload,
-                headers={"Authorization": f"Bearer {self.settings.secrets.openrouter_api_key}"},
-                timeout=httpx.Timeout(limit, connect=15.0),
-            ) as response:
-                for chunk in response.iter_bytes():
-                    content += chunk
-                    if time.monotonic() > deadline:
-                        raise httpx.ReadTimeout("total time limit")
-        except (httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError) as exc:
+            response, content = self._post(payload, limit)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            return None, Usage(), type(exc).__name__, 0.0
+        except httpx.RequestError as exc:
             # The provider may still bill a request it received, so assume the worst.
             return None, Usage(calls=1, cost=reserve), type(exc).__name__, 0.0
-        except httpx.TransportError as exc:
-            return None, Usage(), type(exc).__name__, 0.0
 
         try:
             body = json.loads(content)
@@ -170,6 +170,43 @@ class LLMClient:
         text = (choice.get("message") or {}).get("content") or ""
         reported = isinstance((body.get("usage") or {}).get("cost"), int | float)
         return Completion(text, usage, reported), usage, "", 0.0
+
+    def _post(self, payload: dict[str, Any], limit: float) -> tuple[httpx.Response, bytes]:
+        """POST with a hard limit on total time.
+
+        The provider sends keep-alive bytes while the model thinks, which reset every timeout
+        inside the HTTP library. So the request runs in a helper thread and the caller stops
+        waiting at the deadline, whatever the connection is doing.
+        """
+        deadline = time.monotonic() + limit
+        outcome: queue.SimpleQueue[Any] = queue.SimpleQueue()
+
+        def send() -> None:
+            try:
+                content = bytearray()
+                with self._http.stream(
+                    "POST",
+                    f"{self.settings.model_base_url}/chat/completions",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self.settings.secrets.openrouter_api_key}"},
+                    timeout=httpx.Timeout(limit, connect=15.0),
+                ) as response:
+                    for chunk in response.iter_bytes():
+                        content += chunk
+                        if time.monotonic() > deadline:  # lets an abandoned request end
+                            return
+                outcome.put((response, bytes(content)))
+            except BaseException as exc:  # handed to the caller, which re-raises it
+                outcome.put(exc)
+
+        threading.Thread(target=send, daemon=True, name="model-call").start()
+        try:
+            result = outcome.get(timeout=limit)
+        except queue.Empty:
+            raise httpx.ReadTimeout("total time limit") from None
+        if isinstance(result, BaseException):
+            raise result
+        return result
 
     @staticmethod
     def _usage(body: dict[str, Any], reserve: float) -> Usage:

@@ -220,3 +220,33 @@ def test_leading_keep_alive_bytes_are_ignored(settings):
     )
     _, _, _, budget = make(settings)
     assert ask(LLMClient(settings, http), budget).text == "ok"
+
+
+def test_a_connection_that_never_answers_is_abandoned_and_retried_with_low_effort(
+    settings, monkeypatch
+):
+    """Covers stalls the HTTP library never reports, such as headers that arrive byte by byte."""
+    import threading
+    import time
+
+    from twinloop import llm
+
+    monkeypatch.setattr(llm, "CALL_TIMEOUT", 0.1)
+    release = threading.Event()
+
+    def handler(request):
+        effort = json.loads(request.content)["reasoning"]["effort"]
+        if effort == "high":
+            release.wait(5)
+        return httpx.Response(200, json=reply(effort))
+
+    _, _, _, budget = make(settings)
+    events = []
+    budget.trace = lambda event, **data: events.append(data)
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    started = time.monotonic()
+    result = ask(LLMClient(settings, http, lambda _: None), budget, effort="high")
+    assert time.monotonic() - started < 1
+    release.set()
+    assert result.text == "low"
+    assert [(e["effort"], e["problem"]) for e in events] == [("high", "ReadTimeout"), ("low", "")]

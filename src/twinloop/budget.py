@@ -89,6 +89,7 @@ class QuestionBudget:
         self.limit_usd = limit_usd
         self.final_hold = final_hold
         self.used = Usage()
+        self.trace: Callable[..., None] = lambda event, **data: None
         self._clock = clock
         self._started = clock()
         self._limit_seconds = limit_seconds
